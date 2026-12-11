@@ -13,7 +13,7 @@ import androidx.security.crypto.MasterKey;
  *
  * 各家 provider（Groq / OpenAI / Google AI / Anthropic）各自一把 key，加密存放
  * （EncryptedSharedPreferences，master key 落 Android Keystore）。
- * 語音（STT）與解析（LLM）各自選 provider：STT 多一個「內建」（Google 語音彈窗）；
+ * 語音（STT）與解析（LLM）各自選 provider：STT 多一個「內建」（系統語音辨識服務）；
  * LLM 的 Gemini 走其 OpenAI 相容層，解析鏈（BookkeepingParser）程式碼不變。
  * 端點 URL 全部設死在 provider 定義（不再開放自由填寫；要接自架 proxy 再議）。
  *
@@ -25,7 +25,7 @@ public class AiPreferences {
     private static final String TAG = "AiPreferences";
 
     // --- provider id（存進 prefs 的值，不要改） ---
-    public static final String PROVIDER_SYSTEM = "system";   // 僅 STT：內建 Google 語音彈窗
+    public static final String PROVIDER_SYSTEM = "system";   // 僅 STT：內建＝系統語音辨識服務
     public static final String PROVIDER_GROQ = "groq";
     public static final String PROVIDER_OPENAI = "openai";
     public static final String PROVIDER_GEMINI = "gemini";
@@ -236,7 +236,7 @@ public class AiPreferences {
 
     // ---------------- STT ----------------
 
-    /** true＝語音走雲端（自錄 WAV 上傳，含一次到位模式）；false＝內建 Google 語音彈窗。 */
+    /** true＝語音走雲端（自錄 WAV 上傳，含一次到位模式）；false＝內建（系統語音辨識服務，SystemSpeech）。 */
     public boolean isCloudStt() {
         return !PROVIDER_SYSTEM.equals(sttProvider);
     }

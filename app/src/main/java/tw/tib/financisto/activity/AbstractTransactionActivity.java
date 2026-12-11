@@ -15,7 +15,6 @@ import static android.Manifest.permission.POST_NOTIFICATIONS;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
-import android.speech.RecognizerIntent;
 import android.text.TextUtils;
 import android.os.Build;
 import android.os.Bundle;
@@ -120,7 +119,6 @@ public abstract class AbstractTransactionActivity extends AbstractActivity imple
 	private static final int RECURRENCE_REQUEST = 4003;
 	private static final int NOTIFICATION_REQUEST = 4004;
 	private static final int PICTURE_REQUEST = 4005;
-	private static final int AI_VOICE_REQUEST = 4006;
 	private static final int AI_MIC_PERMISSION_REQUEST = 4008;
 	private static final int AI_VOICE_CAPTURE_REQUEST = 4009;
 
@@ -772,22 +770,13 @@ public abstract class AbstractTransactionActivity extends AbstractActivity imple
 			startActivityForResult(capture, AI_VOICE_CAPTURE_REQUEST);
 			return;
 		}
-		Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-		intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-		intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-TW");
-		intent.putExtra(RecognizerIntent.EXTRA_PROMPT, getString(R.string.ai_voice_supplement_prompt));
-		intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 6000);
-		intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 5000);
-		intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 5000);
-		if (intent.resolveActivity(getPackageManager()) == null) {
-			Toast.makeText(this, R.string.ai_voice_unavailable, Toast.LENGTH_LONG).show();
+		// 內建語音：系統語音辨識服務，講話中文字串流在小對話框裡
+		if (!VoiceCaptureActivity.hasMicPermission(this)) {
+			VoiceCaptureActivity.requestMicPermission(this, AI_MIC_PERMISSION_REQUEST);
 			return;
 		}
-		try {
-			startActivityForResult(intent, AI_VOICE_REQUEST);
-		} catch (Exception e) {
-			Toast.makeText(this, R.string.ai_voice_unavailable, Toast.LENGTH_LONG).show();
-		}
+		tw.tib.financisto.ai.SystemSpeechDialog.show(this, getString(R.string.ai_voice_supplement_prompt),
+				tw.tib.financisto.ai.SystemSpeech.accountVocab(db), text -> runAiSupplement(text, tw.tib.financisto.ai.AiPreferences.PROVIDER_SYSTEM));
 	}
 
 	@Override
@@ -1479,13 +1468,6 @@ public abstract class AbstractTransactionActivity extends AbstractActivity imple
 				case NOTIFICATION_REQUEST:
 					String notificationOptions = data.getStringExtra(NotificationOptionsActivity.NOTIFICATION_OPTIONS);
 					setNotification(notificationOptions);
-					break;
-				case AI_VOICE_REQUEST:
-					ArrayList<String> heard = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
-					if (heard != null && !heard.isEmpty()) {
-						// 這條路一定是內建 Google 語音彈窗（不看 prefs：勾雲端時走不到這裡）
-						runAiSupplement(heard.get(0), tw.tib.financisto.ai.AiPreferences.PROVIDER_SYSTEM);
-					}
 					break;
 				case AI_VOICE_CAPTURE_REQUEST: {
 					// 錄音頁回來：轉寫文字（純轉寫）或 WAV 路徑（一次到位）

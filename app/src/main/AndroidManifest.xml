@@ -38,7 +38,7 @@
     <!--uses-permission android:name="android.permission.CAMERA" /-->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- 雲端 STT 自錄音（標準 Google 語音彈窗不需要，由 Google app 代錄） -->
+    <!-- 語音記帳：雲端 STT 自錄音；內建模式用系統語音辨識服務，系統規定呼叫端也要有錄音權限 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -51,8 +51,6 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
 	<uses-permission android:name="android.permission.USE_FINGERPRINT" />
 
-	<!-- AI 一句話記帳語音走標準 RecognizerIntent（由 Google app 代錄），app 本身不需
-	     RECORD_AUDIO。2026-07-16 從自控 SpeechRecognizer 回歸標準元件後移除該權限。 -->
 	<!-- GCM 權限（C2D_MESSAGE）已隨上游 1277850 移除——本來就沒在用。
 	     連帶解掉我們原本為了 debug(.ai) 與商店版同名衝突而做的 ${applicationId} 展開。 -->
 
@@ -495,7 +493,7 @@
 		<!-- for Dropbox app auth -->
 		<package android:name="com.dropbox.android" />
 		<!-- AI 一句話記帳：targetSdk 30+ 的 package visibility 下，
-		     沒宣告這兩個就 resolve 不到語音辨識，RecognizerIntent 會被誤判為不可用 -->
+		     沒宣告就找不到系統語音辨識服務，內建語音會被誤判為不可用 -->
 		<intent>
 			<action android:name="android.speech.RecognitionService" />
 		</intent>

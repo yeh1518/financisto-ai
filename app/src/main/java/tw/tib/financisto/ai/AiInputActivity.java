@@ -1,9 +1,7 @@
 package tw.tib.financisto.ai;
 
-import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.os.Bundle;
-import android.speech.RecognizerIntent;
 import android.text.TextUtils;
 import android.view.View;
 import android.widget.Button;
@@ -19,7 +17,6 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 
-import java.util.ArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -38,12 +35,16 @@ import java.util.List;
 /**
  * AI 一句話記帳輸入頁（功能 1）。
  *
- * 語音走**標準 Google 元件** {@link RecognizerIntent}：斷句、靜音判斷、錄音中動畫全交給
- * 系統的語音輸入彈窗，app 不自己維護辨識狀態機。自搓的跨重啟累積版試過幾輪都會在「停久被
- * 中斷、再按繼續」時蓋掉前文，索性回歸標準（2026-07-16 定案）。
+ * 語音有兩種：
+ * - **內建**：手機的系統預設語音辨識服務（{@link SystemSpeech}），講話中文字即時串流進輸入框。
+ *   什麼時候算講完由該服務決定（服務是可換的，停頓多久切掉可以在服務那邊調）；
+ *   點麥克風＝提早收尾，取消＝丟掉這一輪、輸入框回到開講前。
+ *   帳戶名稱當偏好詞彙帶給服務（{@link SystemSpeech#accountVocab}），服務支援就會偏向這些詞。
+ * - **雲端**：app 自己錄音，講完把 WAV 送雲端轉寫或直解（就地錄音，見下方雲端段）。
  *
- * 每按一次麥克風＝一段辨識，回來的文字**接在輸入框現有內容後面**（游標移到最後），
- * 所以接著講會自然累加、永不覆蓋。是否辨識完直接送解析由 AI 設定的「辨識完之後」決定（記在 prefs，預設直接送）。
+ * 每按一次麥克風＝一段辨識，文字**接在輸入框現有內容後面**（游標移到最後），
+ * 所以接著講會自然累加、永不覆蓋；一輪被服務中途切斷時，已經出現的字照樣留下。
+ * 是否辨識完直接送解析由 AI 設定的「辨識完之後」決定（記在 prefs，預設直接送）。
  *
  * 送解析後：一句話 → OpenAI 解析（背景執行緒）→ 寫一筆 draft template → 用 duplicate
  * prefill 拉起原生 {@link TransactionActivity}（繼承全部驗證/存檔）→ 回來刪 draft。
@@ -76,7 +77,6 @@ public class AiInputActivity extends ComponentActivity {
     public static final String ACTION_VOICE_INPUT = "tw.tib.financisto.ai.action.VOICE_INPUT";
 
     private static final int REQ_CONFIRM = 3001;
-    private static final int REQ_VOICE = 3002;
     private static final int REQ_MIC_PERMISSION = 3003;
 
     private DatabaseAdapter db;
@@ -104,14 +104,21 @@ public class AiInputActivity extends ComponentActivity {
     private static final float MIC_PULSE_RANGE = 0.55f;
     /** 錄音動畫的平滑後縮放值（低通，免得跟著峰值抖）。 */
     private float recPulse = MIC_BASE_SCALE;
+
+    // --- 內建模式：系統語音辨識服務的一輪（null＝沒在聽） ---
+    private SystemSpeech speech;
+    /** 開講前輸入框的內容；串流文字接在它後面，取消時還原成它。 */
+    private String speechBase = "";
+    private float speechRms;
     private final Runnable recTicker = new Runnable() {
         @Override public void run() {
-            if (!recording) return;
+            if (!recording && speech == null) return;
             long sec = (System.currentTimeMillis() - recStartedAt) / 1000;
             voiceLabel.setText(getString(R.string.ai_voice_recording_label,
                     String.format(java.util.Locale.US, "%d:%02d", sec / 60, sec % 60)));
-            float target = MIC_BASE_SCALE
-                    + (recorder != null ? recorder.getAmplitude() / 32767f : 0f) * MIC_PULSE_RANGE;
+            float level = recorder != null ? recorder.getAmplitude() / 32767f
+                    : speech != null ? Math.max(0f, Math.min(1f, speechRms / 10f)) : 0f;
+            float target = MIC_BASE_SCALE + level * MIC_PULSE_RANGE;
             recPulse += (target - recPulse) * 0.5f;
             voiceButton.setScaleX(recPulse);
             voiceButton.setScaleY(recPulse);
@@ -180,7 +187,10 @@ public class AiInputActivity extends ComponentActivity {
             startActivity(new Intent(this, AiSettingsActivity.class));
             return true;
         });
-        voiceCancelButton.setOnClickListener(v -> cancelRecording());
+        voiceCancelButton.setOnClickListener(v -> {
+            if (speech != null) cancelSystemVoice(true);
+            else cancelRecording();
+        });
         voiceRetryButton.setOnClickListener(v -> {
             if (retryWav != null && !voiceWorking) {
                 voiceRetryButton.setVisibility(View.GONE);
@@ -291,9 +301,13 @@ public class AiInputActivity extends ComponentActivity {
 
     /**
      * 語音入口：雲端模式＝就地錄音（點麥克風開錄/完成，不疊視窗）；
-     * 內建模式＝標準 Google 語音彈窗。
+     * 內建模式＝系統語音辨識服務，文字串流進輸入框（聽的中途再點＝提早收尾）。
      */
     private void startVoice() {
+        if (speech != null) {
+            speech.stop();
+            return;
+        }
         // 第一次用先看說明（含免費組合與隱私聲明）；按「開始使用」才接著錄
         if (!recording && AiIntroDialog.showIfFirstTime(this, this::startVoice)) return;
         // 講出來的是「現在」的事，不能沿用上一輪（可能來自通知）的時間
@@ -473,28 +487,92 @@ public class AiInputActivity extends ComponentActivity {
                     && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 startVoice();
             } else {
-                Toast.makeText(this, R.string.ai_stt_need_mic, Toast.LENGTH_LONG).show();
+                Toast.makeText(this, R.string.ai_voice_need_mic, Toast.LENGTH_LONG).show();
             }
         }
     }
 
-    /** 開標準 Google 語音輸入彈窗；回來在 onActivityResult 接文字。 */
+    // ---------------- 內建模式：系統語音辨識服務，串流進輸入框 ----------------
+
     private void startSystemVoice() {
-        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-TW");
-        intent.putExtra(RecognizerIntent.EXTRA_PROMPT, getString(R.string.ai_voice_prompt));
-        // 加長等待（標準 hint；Google 可能無視，尤其 COMPLETE_SILENCE）。min 6s＝不會太早截，
-        // 靜音 5s＝停頓思考不被切。代價：講完也會多等幾秒才收工。想微調可日後做成設定。
-        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 6000);
-        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 5000);
-        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 5000);
-        try {
-            startActivityForResult(intent, REQ_VOICE);
-        } catch (ActivityNotFoundException e) {
+        if (!SystemSpeech.isAvailable(this)) {
             Toast.makeText(this, R.string.ai_voice_unavailable, Toast.LENGTH_LONG).show();
             inputText.requestFocus();
+            return;
         }
+        // 系統規定呼叫端也要有錄音權限（實際錄音的是辨識服務）
+        if (!VoiceCaptureActivity.hasMicPermission(this)) {
+            VoiceCaptureActivity.requestMicPermission(this, REQ_MIC_PERMISSION);
+            return;
+        }
+        discardRetryWav();
+        speechBase = inputText.getText().toString().trim();
+        speechRms = 0f;
+        speech = new SystemSpeech(this, new SystemSpeech.Listener() {
+            @Override public void onPartial(String text) { showSpeechText(text); }
+
+            @Override public void onRms(float rmsdB) { speechRms = rmsdB; }
+
+            @Override public void onDone(String text, int error) { onSystemVoiceDone(text, error); }
+        });
+        voiceButton.setSelected(true);          // 聽寫中＝紅（同雲端錄音中）
+        voiceCancelButton.setVisibility(View.VISIBLE);
+        statusText.setText("");
+        recStartedAt = System.currentTimeMillis();
+        recHandler.post(recTicker);
+        speech.start("zh-TW", getString(R.string.ai_voice_prompt), SystemSpeech.accountVocab(db));
+    }
+
+    /** 串流中的暫定文字：接在開講前的內容後面，整段重畫（後面的修正會取代前面的暫定字）。 */
+    private void showSpeechText(String text) {
+        String combined = TextUtils.isEmpty(speechBase) ? text : speechBase + " " + text;
+        settingTextInternally = true;
+        inputText.setText(combined);
+        settingTextInternally = false;
+        inputText.setSelection(combined.length());
+    }
+
+    private void onSystemVoiceDone(String text, int error) {
+        if (speech == null) return;     // 已被取消（cancelSystemVoice 先收掉才 cancel）
+        endSystemVoice();
+        if (!TextUtils.isEmpty(text)) {
+            showSpeechText(text);
+            voiceSource = AiPreferences.load(this).getSttLabel();
+            if (AiPreferences.isAutoSend(this)) onParse();
+            else inputText.requestFocus();
+            return;
+        }
+        if (error == android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+            Toast.makeText(this, R.string.ai_voice_need_mic, Toast.LENGTH_LONG).show();
+        } else if (error != 0) {
+            Toast.makeText(this, R.string.ai_voice_nothing, Toast.LENGTH_SHORT).show();
+        }
+        inputText.requestFocus();
+    }
+
+    /**
+     * 中途不聽了。restore＝使用者按取消：輸入框回到開講前；
+     * 否則（離開畫面）講到哪留到哪，但不送解析。
+     */
+    private void cancelSystemVoice(boolean restore) {
+        if (speech == null) return;
+        SystemSpeech s = speech;
+        endSystemVoice();       // 先收掉：cancel 觸發的 onDone 不再進 onSystemVoiceDone
+        s.cancel();
+        if (restore) {
+            settingTextInternally = true;
+            inputText.setText(speechBase);
+            settingTextInternally = false;
+            inputText.setSelection(speechBase.length());
+        }
+    }
+
+    private void endSystemVoice() {
+        if (speech == null) return;
+        SystemSpeech s = speech;
+        speech = null;
+        stopRecordingUi();
+        recHandler.post(s::destroy);    // 回呼裡不直接 destroy 自己
     }
 
     /** 把辨識到的文字接到輸入框現有內容後面（游標移到最後），永不覆蓋。 */
@@ -585,6 +663,7 @@ public class AiInputActivity extends ComponentActivity {
         if (recording) {
             cancelRecording();
         }
+        cancelSystemVoice(false);       // 內建模式：停止收音，講到哪留到哪
     }
 
     private void onParse() {
@@ -812,25 +891,6 @@ public class AiInputActivity extends ComponentActivity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_VOICE) {
-            if (resultCode == RESULT_OK && data != null) {
-                ArrayList<String> r = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
-                if (r != null && !r.isEmpty() && !TextUtils.isEmpty(r.get(0))) {
-                    appendVoiceText(r.get(0));
-                    // 開關開了才辨識完直接送；否則停在文字，讓使用者接著講或按解析
-                    if (AiPreferences.isAutoSend(this)) {
-                        onParse();
-                    } else {
-                        inputText.requestFocus();
-                    }
-                    return;
-                }
-            }
-            // 沒辨識出東西：提示一下，使用者自己再按一次（設計決策）
-            Toast.makeText(this, R.string.ai_voice_nothing, Toast.LENGTH_SHORT).show();
-            inputText.requestFocus();
-            return;
-        }
         if (requestCode == REQ_CONFIRM) {
             cleanupDraft();
             if (resultCode == RESULT_OK) {
