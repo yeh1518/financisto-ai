@@ -263,7 +263,7 @@
     <item>依使用頻率 (最近一年)</item>
     <item>依使用頻率 (最近一季)</item>
     <item>依使用頻率 (最近一個月)</item>
-    <item>依使用順序</item>sort_entities_values
+    <item>依使用順序</item>
   </string-array>
   <string name="sort_templates">樣版排序</string>
   <string name="sort_templates_summary">定義交易樣板列表的排列順序</string>
@@ -1340,6 +1340,4 @@
     <item>所有 (AND)</item>
     <item>任一個 (OR)</item>
   </string-array>
-
-  <string name="whats_new_detail">詳細…</string>
 </resources>
